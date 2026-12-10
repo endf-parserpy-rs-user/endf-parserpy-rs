@@ -49,7 +49,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-endf = "0.1"
+endf = "0.2"
 ```
 
 ### CLI tool

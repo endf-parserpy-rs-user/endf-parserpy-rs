@@ -1,6 +1,6 @@
 [package]
 name = "endf"
-version = "0.2.0"
+version.workspace = true
 edition = "2021"
 description = "Recipe-driven parser and writer for ENDF-6 nuclear data files"
 license = "MIT"

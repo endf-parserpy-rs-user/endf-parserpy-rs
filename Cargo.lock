@@ -204,14 +204,14 @@ dependencies = [
 
 [[package]]
 name = "endf-compiled"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "endf",
 ]
 
 [[package]]
 name = "endf-parserpy-rs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "endf",
  "endf-compiled",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "endf-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "endf",
  "js-sys",

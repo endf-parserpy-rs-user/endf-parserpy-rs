@@ -100,3 +100,134 @@ pub fn from_json_string(s: &str) -> Result<EndfValue, serde_json::Error> {
     let jval: JsonValue = serde_json::from_str(s)?;
     Ok(json_to_endf(&jval))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn scalars_to_json() {
+        assert_eq!(endf_to_json(&EndfValue::Int(-3)), json!(-3));
+        assert_eq!(endf_to_json(&EndfValue::Float(1.5)), json!(1.5));
+        assert_eq!(endf_to_json(&EndfValue::PreservedFloat(2.5, "2.5".into())), json!(2.5));
+        assert_eq!(endf_to_json(&EndfValue::Str("abc".into())), json!("abc"));
+    }
+
+    #[test]
+    fn non_finite_floats_become_null() {
+        assert_eq!(endf_to_json(&EndfValue::Float(f64::NAN)), JsonValue::Null);
+        assert_eq!(endf_to_json(&EndfValue::Float(f64::INFINITY)), JsonValue::Null);
+        assert_eq!(endf_to_json(&EndfValue::Float(f64::NEG_INFINITY)), JsonValue::Null);
+    }
+
+    #[test]
+    fn dict_keys_become_strings_in_order() {
+        let mut d = EndfValue::new_dict();
+        d.insert(451i64, EndfValue::Int(1));
+        d.insert("ZA", EndfValue::Float(26056.0));
+        d.insert(-2i64, EndfValue::Int(0));
+        let j = endf_to_json(&d);
+        let obj = j.as_object().unwrap();
+        assert_eq!(obj["451"], json!(1));
+        assert_eq!(obj["ZA"], json!(26056.0));
+        assert_eq!(obj["-2"], json!(0));
+        assert_eq!(obj.len(), 3);
+    }
+
+    #[test]
+    fn list_none_becomes_null() {
+        let l = EndfValue::List(vec![Some(EndfValue::Int(1)), None, Some(EndfValue::Str("x".into()))]);
+        assert_eq!(endf_to_json(&l), json!([1, null, "x"]));
+    }
+
+    #[test]
+    fn json_scalars_to_endf() {
+        assert!(matches!(json_to_endf(&json!(7)), EndfValue::Int(7)));
+        assert!(matches!(json_to_endf(&json!(-7)), EndfValue::Int(-7)));
+        assert!(matches!(json_to_endf(&json!(7.25)), EndfValue::Float(v) if v == 7.25));
+        assert!(matches!(json_to_endf(&json!("s")), EndfValue::Str(ref s) if s == "s"));
+        assert!(matches!(json_to_endf(&json!(true)), EndfValue::Int(1)));
+        assert!(matches!(json_to_endf(&json!(false)), EndfValue::Int(0)));
+        // A bare top-level null becomes Int(0)...
+        assert!(matches!(json_to_endf(&JsonValue::Null), EndfValue::Int(0)));
+    }
+
+    #[test]
+    fn json_float_with_integer_value_stays_float() {
+        // serde_json keeps 3.0 as an f64, so it does not collapse to Int.
+        assert!(matches!(json_to_endf(&json!(3.0)), EndfValue::Float(v) if v == 3.0));
+    }
+
+    #[test]
+    fn json_u64_beyond_i64_becomes_float() {
+        let v = json_to_endf(&json!(u64::MAX));
+        assert!(matches!(v, EndfValue::Float(f) if f == u64::MAX as f64));
+    }
+
+    #[test]
+    fn json_array_null_becomes_none() {
+        // ...but null inside an array becomes a gap.
+        let v = json_to_endf(&json!([null, 1, null]));
+        let l = v.as_list().unwrap();
+        assert_eq!(l.len(), 3);
+        assert!(l[0].is_none() && l[2].is_none());
+        assert!(matches!(l[1], Some(EndfValue::Int(1))));
+    }
+
+    #[test]
+    fn json_object_keys_classified() {
+        let v = json_to_endf(&json!({"3": {"1": {"ZA": 1.0}}, "name": "x", "-4": 0}));
+        assert!(v.get(3i64).is_some());
+        assert!(v.get("3").is_none());
+        assert!(v.get(-4i64).is_some());
+        assert!(v.get("name").is_some());
+        assert_eq!(v.get_path("3/1/ZA").unwrap().as_float(), Some(1.0));
+    }
+
+    #[test]
+    fn json_object_null_value_becomes_int_zero() {
+        let v = json_to_endf(&json!({"a": null}));
+        assert!(matches!(v.get("a"), Some(EndfValue::Int(0))));
+    }
+
+    #[test]
+    fn string_roundtrip_compact_and_pretty() {
+        let mut root = EndfValue::new_dict();
+        root.set_path("3/1/ZA", EndfValue::Float(26056.5));
+        root.set_path("3/1/NP", EndfValue::Int(2));
+        root.set_path("3/1/name", EndfValue::Str("Fe".into()));
+        root.insert(
+            "list",
+            EndfValue::List(vec![Some(EndfValue::Float(1e-5)), None, Some(EndfValue::Int(4))]),
+        );
+
+        let compact = to_json_string(&root, false).unwrap();
+        assert!(!compact.contains('\n'));
+        let pretty = to_json_string(&root, true).unwrap();
+        assert!(pretty.contains('\n'));
+
+        for s in [compact, pretty] {
+            let back = from_json_string(&s).unwrap();
+            assert_eq!(back.get_path("3/1/ZA").unwrap().as_float(), Some(26056.5));
+            assert!(matches!(back.get_path("3/1/NP"), Some(EndfValue::Int(2))));
+            assert_eq!(back.get_path("3/1/name").unwrap().as_str(), Some("Fe"));
+            let l = back.get("list").unwrap().as_list().unwrap();
+            assert!(matches!(l[0], Some(EndfValue::Float(v)) if v == 1e-5));
+            assert!(l[1].is_none());
+        }
+    }
+
+    #[test]
+    fn preserved_float_loses_original_string_through_json() {
+        let v = EndfValue::PreservedFloat(1.5, " 1.500000+0".into());
+        let back = from_json_string(&to_json_string(&v, false).unwrap()).unwrap();
+        assert!(matches!(back, EndfValue::Float(f) if f == 1.5));
+    }
+
+    #[test]
+    fn invalid_json_is_an_error() {
+        assert!(from_json_string("{not json").is_err());
+        assert!(from_json_string("").is_err());
+    }
+}

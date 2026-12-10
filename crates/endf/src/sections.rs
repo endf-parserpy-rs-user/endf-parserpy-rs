@@ -560,4 +560,209 @@ mod tests {
         // Line at index 99999: (99999 % 99999) + 1 = 0 + 1 = 1
         assert!(lines[99999].ends_with("    1"));
     }
+
+    // ---- additional split_sections tests --------------------------------
+
+    fn data(mat: i32, mf: i32, mt: i32) -> String {
+        make_line(" 1.000000+0 2.000000+0          0          0          0          0", mat, mf, mt)
+    }
+
+    fn split(lines: &[String]) -> EndfResult<BTreeMap<i32, BTreeMap<i32, Vec<String>>>> {
+        let refs: Vec<&str> = lines.iter().map(|s| s.as_str()).collect();
+        split_sections(&refs, &ReadOpts::default())
+    }
+
+    fn err_msg(r: EndfResult<BTreeMap<i32, BTreeMap<i32, Vec<String>>>>) -> String {
+        r.expect_err("expected an error").to_string()
+    }
+
+    fn tpid() -> String {
+        make_line("TPID", 1, 0, 0)
+    }
+
+    #[test]
+    fn split_empty_input_is_error() {
+        assert!(matches!(
+            split_sections(&[], &ReadOpts::default()),
+            Err(EndfError::UnexpectedEndOfInput { line: 0 })
+        ));
+    }
+
+    #[test]
+    fn split_only_blank_lines_ignored_is_eof() {
+        let opts = ReadOpts { ignore_blank_lines: true, ..ReadOpts::default() };
+        assert!(matches!(
+            split_sections(&["", "   "], &opts),
+            Err(EndfError::UnexpectedEndOfInput { line: 2 })
+        ));
+    }
+
+    #[test]
+    fn split_tpid_and_tend_only() {
+        let r = split(&[tpid(), tend_line()]).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[&0][&0].len(), 1);
+    }
+
+    #[test]
+    fn split_tpid_only_reports_missing_tend() {
+        assert!(err_msg(split(&[tpid()])).contains("TEND"));
+    }
+
+    #[test]
+    fn split_preserves_line_order_and_count() {
+        let mut lines = vec![tpid()];
+        for _ in 0..4 {
+            lines.push(data(125, 3, 1));
+        }
+        lines.extend([send_line(125, 3), fend_line(125), mend_line(), tend_line()]);
+        let r = split(&lines).unwrap();
+        assert_eq!(r[&3][&1].len(), 4);
+        assert_eq!(r[&3][&1][0], lines[1]);
+    }
+
+    #[test]
+    fn split_multiple_mf_and_materials() {
+        let lines = vec![
+            tpid(),
+            data(125, 1, 451), send_line(125, 1), fend_line(125),
+            data(125, 3, 1), send_line(125, 3),
+            data(125, 3, 2), send_line(125, 3), fend_line(125),
+            mend_line(),
+            data(126, 3, 1), send_line(126, 3), fend_line(126),
+            mend_line(),
+            tend_line(),
+        ];
+        let r = split(&lines).unwrap();
+        let mfs: Vec<_> = r.keys().copied().collect();
+        assert_eq!(mfs, vec![0, 1, 3]);
+        let mts: Vec<_> = r[&3].keys().copied().collect();
+        assert_eq!(mts, vec![1, 2]);
+        // Second material's MF3/MT1 lines are merged into the same bucket.
+        assert_eq!(r[&3][&1].len(), 2);
+    }
+
+    #[test]
+    fn split_mt_change_without_send_is_error() {
+        let lines = vec![tpid(), data(125, 3, 1), data(125, 3, 2)];
+        let msg = err_msg(split(&lines));
+        assert!(msg.contains("MT=1") && msg.contains("MT=2"), "{}", msg);
+    }
+
+    #[test]
+    fn split_mf_change_without_fend_is_error() {
+        let lines = vec![tpid(), data(125, 3, 1), send_line(125, 3), data(125, 4, 1)];
+        assert!(err_msg(split(&lines)).contains("MF="));
+    }
+
+    #[test]
+    fn split_mat_change_without_mend_is_error() {
+        let lines = vec![
+            tpid(), data(125, 3, 1), send_line(125, 3), fend_line(125), data(126, 3, 1),
+        ];
+        assert!(err_msg(split(&lines)).contains("MAT="));
+    }
+
+    #[test]
+    fn split_send_with_wrong_mf_is_error() {
+        let lines = vec![tpid(), data(125, 3, 1), send_line(125, 4)];
+        assert!(err_msg(split(&lines)).contains("MF=4"));
+    }
+
+    #[test]
+    fn split_send_with_wrong_mat_is_error() {
+        let lines = vec![tpid(), data(125, 3, 1), send_line(999, 3)];
+        assert!(err_msg(split(&lines)).contains("MAT=999"));
+    }
+
+    #[test]
+    fn split_send_with_nonzero_field_is_error() {
+        let bad_send = make_line(" 1.000000+0", 125, 3, 0);
+        let lines = vec![tpid(), data(125, 3, 1), bad_send];
+        let err = split(&lines).unwrap_err();
+        assert!(matches!(err, EndfError::NotSectionEndMsg { .. }), "{:?}", err);
+    }
+
+    #[test]
+    fn split_send_with_explicit_zeros_is_ok() {
+        let zero_send = make_line(
+            " 0.000000+0 0.000000+0          0          0          0          0", 125, 3, 0,
+        );
+        let lines = vec![
+            tpid(), data(125, 3, 1), zero_send, fend_line(125), mend_line(), tend_line(),
+        ];
+        assert!(split(&lines).is_ok());
+    }
+
+    #[test]
+    fn split_eof_inside_mt_names_section() {
+        let lines = vec![tpid(), data(125, 3, 7)];
+        let msg = err_msg(split(&lines));
+        assert!(msg.contains("MT=7"), "{}", msg);
+    }
+
+    #[test]
+    fn split_eof_inside_mf_names_section() {
+        let lines = vec![tpid(), data(125, 3, 7), send_line(125, 3)];
+        assert!(err_msg(split(&lines)).contains("MF=3"));
+    }
+
+    #[test]
+    fn split_eof_inside_mat_names_section() {
+        let lines = vec![tpid(), data(125, 3, 7), send_line(125, 3), fend_line(125)];
+        assert!(err_msg(split(&lines)).contains("MAT=125"));
+    }
+
+    #[test]
+    fn split_blank_lines_after_tend_are_allowed() {
+        let lines = vec![tpid(), tend_line(), String::new(), "   ".to_string()];
+        assert!(split(&lines).is_ok());
+    }
+
+    #[test]
+    fn split_invalid_ctrl_is_error() {
+        let bad = format!("{:66}{}", "", "XXXX 3  1");
+        assert!(split(&[tpid(), bad]).is_err());
+    }
+
+    #[test]
+    fn split_ignore_send_records_tolerates_missing_ends() {
+        let lines = vec![tpid(), data(125, 3, 1), data(125, 3, 2)];
+        let refs: Vec<&str> = lines.iter().map(|s| s.as_str()).collect();
+        let opts = ReadOpts { ignore_send_records: true, ..ReadOpts::default() };
+        let r = split_sections(&refs, &opts).unwrap();
+        assert_eq!(r[&3].len(), 2);
+    }
+
+    #[test]
+    fn read_ctrl_nofail_returns_default_on_error() {
+        let bad = format!("{:66}{}", "", "XXXX 3  1");
+        let c = read_ctrl_nofail(&bad, &ReadOpts::default());
+        assert_eq!((c.mat, c.mf, c.mt), (0, 0, 0));
+        let c = read_ctrl_nofail(&data(125, 3, 1), &ReadOpts::default());
+        assert_eq!((c.mat, c.mf, c.mt), (125, 3, 1));
+    }
+
+    // ---- add_linenumbers -------------------------------------------------
+
+    #[test]
+    fn add_linenumbers_truncates_existing_numbers_and_pads_short_lines() {
+        let mut lines = vec![
+            format!("{}{}", data(125, 3, 1), "88888EXTRA"),
+            "short".to_string(),
+        ];
+        add_linenumbers(&mut lines, 3, &WriteOpts::default());
+        assert_eq!(lines[0].len(), 80);
+        assert!(lines[0].ends_with("    1"));
+        assert_eq!(lines[1].len(), 80);
+        assert!(lines[1].starts_with("short"));
+        assert!(lines[1].ends_with("    2"));
+    }
+
+    #[test]
+    fn add_linenumbers_empty_is_noop() {
+        let mut lines: Vec<String> = vec![];
+        add_linenumbers(&mut lines, 3, &WriteOpts::default());
+        assert!(lines.is_empty());
+    }
 }

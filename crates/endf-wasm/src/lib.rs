@@ -247,3 +247,113 @@ fn numeric_value(v: &EndfValue) -> Option<f64> {
         _ => None,
     }
 }
+
+// Only the pure-Rust helpers are tested here: anything touching `JsValue`
+// needs a wasm runtime.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pf(v: f64, s: &str) -> EndfValue {
+        EndfValue::PreservedFloat(v, s.to_string())
+    }
+
+    #[test]
+    fn numeric_value_variants() {
+        assert_eq!(numeric_value(&EndfValue::Int(3)), Some(3.0));
+        assert_eq!(numeric_value(&EndfValue::Float(1.5)), Some(1.5));
+        assert_eq!(numeric_value(&pf(2.5, "2.5")), Some(2.5));
+        assert_eq!(numeric_value(&EndfValue::Str("1".into())), None);
+        assert_eq!(numeric_value(&EndfValue::new_dict()), None);
+        assert_eq!(numeric_value(&EndfValue::new_list()), None);
+    }
+
+    #[test]
+    fn unchanged_leaf_restores_original_representation() {
+        // JS turns 0.000000+0 into integer 0; merging must restore it.
+        let merged = merge_preserved(&EndfValue::Int(0), &pf(0.0, " 0.000000+0"));
+        assert!(matches!(merged, EndfValue::PreservedFloat(v, ref s) if v == 0.0 && s == " 0.000000+0"));
+        // Int vs Float with the same value keeps the original type.
+        assert!(matches!(merge_preserved(&EndfValue::Int(2), &EndfValue::Float(2.0)), EndfValue::Float(_)));
+        assert!(matches!(merge_preserved(&EndfValue::Float(2.0), &EndfValue::Int(2)), EndfValue::Int(2)));
+    }
+
+    #[test]
+    fn changed_leaf_keeps_edited_value() {
+        let merged = merge_preserved(&EndfValue::Float(1.25), &pf(1.0, "1.0"));
+        assert!(matches!(merged, EndfValue::Float(v) if v == 1.25));
+    }
+
+    #[test]
+    fn non_numeric_leaves_keep_edited_value() {
+        let merged = merge_preserved(&EndfValue::Str("new".into()), &EndfValue::Str("old".into()));
+        assert_eq!(merged.as_str(), Some("new"));
+        // Type change from number to string keeps the edit.
+        let merged = merge_preserved(&EndfValue::Str("x".into()), &EndfValue::Int(1));
+        assert_eq!(merged.as_str(), Some("x"));
+    }
+
+    #[test]
+    fn container_shape_mismatch_keeps_edited_value() {
+        let mut d = EndfValue::new_dict();
+        d.insert("a", EndfValue::Int(1));
+        let merged = merge_preserved(&d, &EndfValue::new_list());
+        assert!(merged.is_dict());
+        let merged = merge_preserved(&EndfValue::Int(1), &d);
+        assert!(matches!(merged, EndfValue::Int(1)));
+    }
+
+    #[test]
+    fn dict_merge_recurses_and_keeps_edited_keys_and_order() {
+        let mut orig = EndfValue::new_dict();
+        orig.insert("ZA", pf(26056.0, " 2.605600+4"));
+        orig.insert("AWR", pf(55.454, " 5.545400+1"));
+        orig.insert("gone", EndfValue::Int(9));
+        orig.set_path("sub/x", pf(1.0, "1.0"));
+
+        let mut edited = EndfValue::new_dict();
+        edited.insert("AWR", EndfValue::Float(60.0)); // changed
+        edited.insert("ZA", EndfValue::Int(26056)); // unchanged (JS int)
+        edited.insert("new", EndfValue::Int(5)); // added
+        edited.set_path("sub/x", EndfValue::Int(1)); // unchanged, nested
+
+        let m = merge_preserved(&edited, &orig);
+        let keys: Vec<String> = m.as_dict().unwrap().keys().map(|k| k.to_string()).collect();
+        assert_eq!(keys, vec!["AWR", "ZA", "new", "sub"], "edited order wins; removed keys stay removed");
+        assert!(matches!(m.get("AWR"), Some(EndfValue::Float(v)) if *v == 60.0));
+        assert!(matches!(m.get("ZA"), Some(EndfValue::PreservedFloat(_, s)) if s == " 2.605600+4"));
+        assert!(matches!(m.get("new"), Some(EndfValue::Int(5))));
+        assert!(matches!(m.get_path("sub/x"), Some(EndfValue::PreservedFloat(_, s)) if s == "1.0"));
+        assert!(m.get("gone").is_none());
+    }
+
+    #[test]
+    fn list_merge_handles_gaps_and_length_changes() {
+        let orig = EndfValue::List(vec![None, Some(pf(1.0, "1.0")), Some(pf(2.0, "2.0"))]);
+        let edited = EndfValue::List(vec![
+            Some(EndfValue::Int(7)),   // orig had a gap here
+            Some(EndfValue::Int(1)),   // unchanged
+            None,                      // removed
+            Some(EndfValue::Int(4)),   // beyond orig length
+        ]);
+        let m = merge_preserved(&edited, &orig);
+        let l = m.as_list().unwrap();
+        assert_eq!(l.len(), 4);
+        assert!(matches!(l[0], Some(EndfValue::Int(7))));
+        assert!(matches!(l[1], Some(EndfValue::PreservedFloat(_, ref s)) if s == "1.0"));
+        assert!(l[2].is_none());
+        assert!(matches!(l[3], Some(EndfValue::Int(4))));
+    }
+
+    #[test]
+    fn merge_with_itself_is_identity() {
+        let mut v = EndfValue::new_dict();
+        v.set_path("3/1/QM", pf(-8.5e5, "-8.500000+5"));
+        v.set_path("3/1/E", EndfValue::List(vec![None, Some(pf(1e-5, "1.000000-5"))]));
+        let m = merge_preserved(&v, &v);
+        assert!(matches!(m.get_path("3/1/QM"), Some(EndfValue::PreservedFloat(_, s)) if s == "-8.500000+5"));
+        let e = m.get_path("3/1/E").unwrap().as_list().unwrap();
+        assert!(e[0].is_none());
+        assert!(matches!(e[1], Some(EndfValue::PreservedFloat(_, ref s)) if s == "1.000000-5"));
+    }
+}

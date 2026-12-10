@@ -181,7 +181,7 @@ checksum = "48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719"
 
 [[package]]
 name = "endf"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "glob",
@@ -198,14 +198,14 @@ dependencies = [
 
 [[package]]
 name = "endf-compiled"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "endf",
 ]
 
 [[package]]
 name = "endf-parserpy-rs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "endf",
  "endf-compiled",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "endf-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "endf",
  "js-sys",

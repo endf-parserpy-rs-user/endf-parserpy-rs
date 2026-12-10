@@ -49,7 +49,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-endf = "0.2"
+endf = "0.3"
 ```
 
 ### CLI tool
@@ -84,7 +84,7 @@ binary of `endf-compiled`:
 | Rust compiled parser (`endf6`) | 15.2 s | 84.3 MiB/s |
 
 All parsers report zero errors. Setup: AMD Ryzen AI 9 HX 370, Linux,
-Python 3.14, endf-parserpy 0.19.0, endf-parserpy-rs 0.2.0; best of two runs
+Python 3.14, endf-parserpy 0.19.0, endf-parserpy-rs 0.3.0; best of two runs
 (the Python interpreter ran once). For parsing speed alone, the C++ parser
 of endf-parserpy 0.19 is the fastest option; endf-parserpy-rs runs without
 a C++ toolchain, also in the browser via WebAssembly, and its pure-Rust API

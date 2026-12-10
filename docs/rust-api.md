@@ -204,7 +204,8 @@ data.contains_key("AWR")
 
 // By path (slash-separated, integers auto-detected)
 data.get_path("3/1/QM")            // MF=3 → MT=1 → QM
-data.set_path("3/1/QM", value)     // creates intermediate dicts
+data.set_path("3/1/QM", value)     // creates intermediate dicts; returns false
+                                   // (no change) if a value on the path is not a dict
 ```
 
 #### Serialization
@@ -324,7 +325,9 @@ All errors are variants of the `EndfError` enum. Key variants:
 | `NumberMismatch` | A field value does not match the recipe expectation. |
 | `VariableNotFound` | A required variable is missing from the data dictionary. |
 | `MissingSection` | A required section is missing during write. |
-| `UnexpectedEndOfInput` | The file ends before the recipe is satisfied. |
+| `UnexpectedEndOfInput` | The file ends before the recipe is satisfied, or a count field asks for more values than the input holds. |
+| `NegativeCount` | A count field (e.g. NR, NP, NPL) in a record is negative. |
+| `NegativeIndex` | A negative array index would be stored in a list (`ArrayType::List`). |
 | `RecipeParse` | A recipe file has a syntax error. |
 | `Io` | An underlying I/O error (wraps `std::io::Error`). |
 

@@ -288,8 +288,13 @@ impl EndfParser {
 
         let mut mat = 0i32;
 
-        // First pass: determine MAT from any parsed section.
-        for (_mf_key, mt_dict_val) in mf_dict {
+        // First pass: determine MAT from any parsed material section. MF0
+        // (the tape header) is skipped: its MAT field holds the tape
+        // number, not the material number.
+        for (mf_key, mt_dict_val) in mf_dict {
+            if *mf_key == EndfKey::Int(0) {
+                continue;
+            }
             if let Some(mt_d) = mt_dict_val.as_dict() {
                 for (_mt_key, section_data) in mt_d {
                     if let Some(mat_val) = section_data.get("MAT") {
@@ -961,18 +966,30 @@ mod tests {
         assert!(matches!(err, EndfError::Io(_)));
     }
 
-    /// `write_filtered` picks the MAT for SEND/FEND records from the first
-    /// section with a positive `MAT`, which is the parsed TPID (MF0) whose
-    /// MAT field holds the tape number. Real tape headers often carry a
-    /// nonzero tape number, so the written SEND/FEND records get the wrong
-    /// MAT and the output cannot be parsed again.
+    /// The tape header's MAT field holds the tape number; SEND/FEND records
+    /// must use the material number from the material sections instead.
     #[test]
-    #[ignore = "known bug: SEND/FEND MAT is taken from the TPID tape number"]
     fn write_ignores_tpid_tape_number_for_mat() {
         let p = EndfParser::new().unwrap();
         let mut data = p.parse(&p.write(&fixture()).unwrap()).unwrap();
         data.set_path("0/0/MAT", EndfValue::Int(1));
         let text = p.write(&data).unwrap();
-        assert!(p.parse(&text).is_ok(), "written output must be re-parseable:\n{}", text);
+        assert!(text.lines().next().unwrap().ends_with("   1 0  0"), "TPID keeps tape number");
+        assert!(text.lines().any(|l| &l[66..75] == "2625 3  0"), "SEND uses material MAT");
+        let back = p.parse(&text).expect("written output must be re-parseable");
+        assert_eq!(back.get_path("0/0/MAT").unwrap().as_int(), Some(1));
+    }
+
+    #[test]
+    fn parse_and_write_non_ascii_description() {
+        // Accented names in TEXT records must not shift columns or panic.
+        let p = EndfParser::new().unwrap();
+        let mut data = fixture();
+        data.set_path("0/0/TPID", EndfValue::Str("Tape by J. Müller and Å. Ångström".into()));
+        let text = p.write(&data).unwrap();
+        let back = p.parse(&text).unwrap();
+        let tpid = back.get_path("0/0/TAPEDESCR").unwrap().as_str().unwrap();
+        assert_eq!(tpid.trim_end(), "Tape by J. Müller and Å. Ångström");
+        assert_eq!(back.get_path("3/1/ZA").unwrap().as_float(), Some(26056.0));
     }
 }

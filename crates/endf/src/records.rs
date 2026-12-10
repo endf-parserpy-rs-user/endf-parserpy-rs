@@ -65,6 +65,47 @@ pub struct Tab2Body {
 }
 
 // ---------------------------------------------------------------------------
+// Column helpers
+// ---------------------------------------------------------------------------
+
+/// The part of `line` in character columns `start..end` (0-based, end
+/// exclusive). Columns beyond the end of the line are simply missing, so the
+/// result may be shorter than `end - start` or empty; callers treat missing
+/// columns as blank.
+///
+/// ENDF columns count characters, not bytes, so a multi-byte character in a
+/// TEXT record neither shifts the following fields nor causes a panic.
+#[inline]
+pub fn columns(line: &str, start: usize, end: usize) -> &str {
+    let end = end.max(start);
+    if line.is_ascii() {
+        let len = line.len();
+        return &line[start.min(len)..end.min(len)];
+    }
+    let byte_at = |col: usize| {
+        line.char_indices().nth(col).map_or(line.len(), |(i, _)| i)
+    };
+    &line[byte_at(start)..byte_at(end)]
+}
+
+/// `text` padded with spaces or truncated to exactly `width` characters.
+#[inline]
+pub fn fit_width(text: &str, width: usize) -> String {
+    format!("{:<width$.width$}", text, width = width)
+}
+
+/// Convert a count read from a record field (e.g. NR, NP, NPL) to `usize`,
+/// rejecting negative values from corrupted input instead of letting them
+/// wrap around to huge sizes.
+#[inline]
+pub fn read_count(value: i64, field: &str) -> EndfResult<usize> {
+    usize::try_from(value).map_err(|_| EndfError::NegativeCount {
+        field: field.to_string(),
+        value,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Control record helpers
 // ---------------------------------------------------------------------------
 
@@ -74,10 +115,9 @@ pub struct Tab2Body {
 /// MT `[6*width+6 .. 6*width+9]`.
 pub fn read_ctrl(line: &str, opts: &ReadOpts) -> EndfResult<CtrlRecord> {
     let ofs = opts.width * 6;
-    let padded = format!("{:<80}", line);
-    let mat_str = &padded[ofs..ofs + 4];
-    let mf_str = &padded[ofs + 4..ofs + 6];
-    let mt_str = &padded[ofs + 6..ofs + 9];
+    let mat_str = columns(line, ofs, ofs + 4);
+    let mf_str = columns(line, ofs + 4, ofs + 6);
+    let mt_str = columns(line, ofs + 6, ofs + 9);
     Ok(CtrlRecord {
         mat: if mat_str.trim().is_empty() {
             0
@@ -109,14 +149,13 @@ pub fn write_ctrl(ctrl: &CtrlRecord) -> String {
 /// Read a CONT (or HEAD) record: 2 floats + 4 integers + control fields.
 pub fn read_cont(line: &str, opts: &ReadOpts) -> EndfResult<(ContRecord, CtrlRecord)> {
     let w = opts.width;
-    let padded = format!("{:<80}", line);
-    let c1 = fortstr_to_f64(&padded[0..w], opts)?;
-    let c2 = fortstr_to_f64(&padded[w..2 * w], opts)?;
-    let l1 = read_fort_int(&padded[2 * w..3 * w])?;
-    let l2 = read_fort_int(&padded[3 * w..4 * w])?;
-    let n1 = read_fort_int(&padded[4 * w..5 * w])?;
-    let n2 = read_fort_int(&padded[5 * w..6 * w])?;
-    let ctrl = read_ctrl(&padded, opts)?;
+    let c1 = fortstr_to_f64(columns(line, 0, w), opts)?;
+    let c2 = fortstr_to_f64(columns(line, w, 2 * w), opts)?;
+    let l1 = read_fort_int(columns(line, 2 * w, 3 * w))?;
+    let l2 = read_fort_int(columns(line, 3 * w, 4 * w))?;
+    let n1 = read_fort_int(columns(line, 4 * w, 5 * w))?;
+    let n2 = read_fort_int(columns(line, 5 * w, 6 * w))?;
+    let ctrl = read_ctrl(line, opts)?;
     Ok((ContRecord { c1, c2, l1, l2, n1, n2 }, ctrl))
 }
 
@@ -128,9 +167,8 @@ pub fn extract_cont_originals(line: &str, opts: &ReadOpts) -> [Option<String>; 2
         return [None, None];
     }
     let w = opts.width;
-    let padded = format!("{:<80}", line);
-    let c1_orig = Some(padded[0..w].trim().to_string());
-    let c2_orig = Some(padded[w..2 * w].trim().to_string());
+    let c1_orig = Some(columns(line, 0, w).trim().to_string());
+    let c2_orig = Some(columns(line, w, 2 * w).trim().to_string());
     [c1_orig, c2_orig]
 }
 
@@ -274,17 +312,15 @@ pub fn write_head(rec: &ContRecord, ctrl: &CtrlRecord, opts: &WriteOpts) -> Stri
 /// Read a TEXT record: the first `6*width` characters form the text field.
 pub fn read_text(line: &str, opts: &ReadOpts) -> EndfResult<(TextRecord, CtrlRecord)> {
     let text_width = opts.width * 6;
-    let padded = format!("{:<80}", line);
-    let text = padded[..text_width].to_string();
-    let ctrl = read_ctrl(&padded, opts)?;
+    let text = fit_width(columns(line, 0, text_width), text_width);
+    let ctrl = read_ctrl(line, opts)?;
     Ok((TextRecord { text }, ctrl))
 }
 
 /// Write a TEXT record as a single line.
 pub fn write_text(rec: &TextRecord, ctrl: &CtrlRecord, opts: &WriteOpts) -> String {
     let text_width = opts.width * 6;
-    let padded_text = format!("{:<width$}", rec.text, width = text_width);
-    format!("{}{}", &padded_text[..text_width], write_ctrl(ctrl))
+    format!("{}{}", fit_width(&rec.text, text_width), write_ctrl(ctrl))
 }
 
 // ---------------------------------------------------------------------------
@@ -294,12 +330,11 @@ pub fn write_text(rec: &TextRecord, ctrl: &CtrlRecord, opts: &WriteOpts) -> Stri
 /// Read a DIR record: fields 1-2 are blank, fields 3-6 are integers.
 pub fn read_dir(line: &str, opts: &ReadOpts) -> EndfResult<(DirRecord, CtrlRecord)> {
     let w = opts.width;
-    let padded = format!("{:<80}", line);
-    let l1 = read_fort_int(&padded[2 * w..3 * w])?;
-    let l2 = read_fort_int(&padded[3 * w..4 * w])?;
-    let n1 = read_fort_int(&padded[4 * w..5 * w])?;
-    let n2 = read_fort_int(&padded[5 * w..6 * w])?;
-    let ctrl = read_ctrl(&padded, opts)?;
+    let l1 = read_fort_int(columns(line, 2 * w, 3 * w))?;
+    let l2 = read_fort_int(columns(line, 3 * w, 4 * w))?;
+    let n1 = read_fort_int(columns(line, 4 * w, 5 * w))?;
+    let n2 = read_fort_int(columns(line, 5 * w, 6 * w))?;
+    let ctrl = read_ctrl(line, opts)?;
     Ok((DirRecord { l1, l2, n1, n2 }, ctrl))
 }
 
@@ -330,16 +365,15 @@ pub fn write_dir(rec: &DirRecord, ctrl: &CtrlRecord, opts: &WriteOpts) -> String
 /// columns 0-4 and 5-9 respectively; KIJ values follow in fixed-width
 /// fields of `ndigit` characters separated by 1-char spacers.
 pub fn read_intg(line: &str, ndigit: usize, opts: &ReadOpts) -> EndfResult<(IntgRecord, CtrlRecord)> {
-    let padded = format!("{:<80}", line);
-    let ii = read_fort_int(&padded[0..5])?;
-    let jj = read_fort_int(&padded[5..10])?;
+    let ii = read_fort_int(columns(line, 0, 5))?;
+    let jj = read_fort_int(columns(line, 5, 10))?;
     let step = ndigit + 1;
     let start = if ndigit <= 5 { 11 } else { 10 };
     let field_width = ndigit + 1;
     let mut kij = Vec::new();
     let mut pos = start;
     while pos + field_width <= 66 {
-        let s = &padded[pos..pos + field_width];
+        let s = columns(line, pos, pos + field_width);
         if s.trim().is_empty() {
             kij.push(0);
         } else {
@@ -347,7 +381,7 @@ pub fn read_intg(line: &str, ndigit: usize, opts: &ReadOpts) -> EndfResult<(Intg
         }
         pos += step;
     }
-    let ctrl = read_ctrl(&padded, opts)?;
+    let ctrl = read_ctrl(line, opts)?;
     Ok((IntgRecord { ii, jj, kij }, ctrl))
 }
 
@@ -388,6 +422,12 @@ pub fn read_endf_numbers(
     ofs: usize,
     opts: &ReadOpts,
 ) -> EndfResult<(Vec<(f64, Option<String>)>, usize)> {
+    // Fail before allocating if the input cannot hold `count` values, so a
+    // corrupted count cannot trigger a huge allocation.
+    let available = lines.len().saturating_sub(ofs);
+    if count.div_ceil(6) > available {
+        return Err(EndfError::UnexpectedEndOfInput { line: lines.len() });
+    }
     let mut vals = Vec::with_capacity(count);
     let mut current_ofs = ofs;
     let mut remaining = count;
@@ -509,8 +549,8 @@ pub fn read_tab1(
 ) -> EndfResult<(ContRecord, Tab1Body, CtrlRecord, usize)> {
     let line = lines.get(ofs).ok_or(EndfError::UnexpectedEndOfInput { line: ofs })?;
     let (cont, ctrl) = read_cont(line, opts)?;
-    let nr = cont.n1 as usize;
-    let np = cont.n2 as usize;
+    let nr = read_count(cont.n1, "N1")?;
+    let np = read_count(cont.n2, "N2")?;
     let (body, new_ofs, _x_origs, _y_origs) = read_tab1_body(lines, ofs + 1, nr, np, opts)?;
     Ok((cont, body, ctrl, new_ofs))
 }
@@ -550,7 +590,7 @@ pub fn read_tab2(
 ) -> EndfResult<(ContRecord, Tab2Body, CtrlRecord, usize)> {
     let line = lines.get(ofs).ok_or(EndfError::UnexpectedEndOfInput { line: ofs })?;
     let (cont, ctrl) = read_cont(line, opts)?;
-    let nr = cont.n1 as usize;
+    let nr = read_count(cont.n1, "N1")?;
     let (body, new_ofs) = read_tab2_body(lines, ofs + 1, nr, opts)?;
     Ok((cont, body, ctrl, new_ofs))
 }
@@ -567,7 +607,7 @@ pub fn read_list(
 ) -> EndfResult<(ContRecord, Vec<f64>, CtrlRecord, usize)> {
     let line = lines.get(ofs).ok_or(EndfError::UnexpectedEndOfInput { line: ofs })?;
     let (cont, ctrl) = read_cont(line, opts)?;
-    let npl = cont.n1 as usize;
+    let npl = read_count(cont.n1, "N1")?;
     if npl == 0 {
         return Ok((cont, Vec::new(), ctrl, ofs + 1));
     }
@@ -1450,24 +1490,106 @@ mod tests {
         assert!(!is_blank_line(" . "));
     }
 
-    // ----- known bugs (ignored until fixed) -----
+    // ----- non-ASCII text (columns count characters, not bytes) -----
 
-    /// Lines are padded by characters but sliced by bytes, so multi-byte
-    /// UTF-8 text (e.g. accented names in MF1/MT451 descriptions) panics
-    /// with "not a char boundary" instead of returning a result.
     #[test]
-    #[ignore = "known bug: byte slicing panics on non-ASCII text"]
-    fn read_text_non_ascii_does_not_panic() {
-        let line = format!("{}{}", "é".repeat(40), " 125 1451");
-        let _ = read_text(&line, &default_read());
+    fn columns_ascii_and_out_of_range() {
+        assert_eq!(columns("abcdef", 1, 3), "bc");
+        assert_eq!(columns("abc", 2, 10), "c");
+        assert_eq!(columns("abc", 5, 10), "");
+        assert_eq!(columns("abc", 2, 1), "", "end before start is empty");
+        assert_eq!(columns("", 0, 11), "");
     }
 
-    /// A corrupted LIST header with negative N1 is cast to a huge usize and
-    /// panics with "capacity overflow" instead of returning an error.
     #[test]
-    #[ignore = "known bug: negative N1 panics with capacity overflow"]
+    fn columns_count_characters() {
+        let s = "aéb€c";
+        assert_eq!(columns(s, 0, 2), "aé");
+        assert_eq!(columns(s, 1, 4), "éb€");
+        assert_eq!(columns(s, 4, 9), "c");
+        assert_eq!(columns(s, 5, 9), "");
+    }
+
+    #[test]
+    fn fit_width_pads_and_truncates_by_characters() {
+        assert_eq!(fit_width("ab", 4), "ab  ");
+        assert_eq!(fit_width("abcdef", 4), "abcd");
+        assert_eq!(fit_width("éééééé", 4), "éééé");
+        assert_eq!(fit_width("é", 3).chars().count(), 3);
+    }
+
+    #[test]
+    fn read_text_non_ascii_keeps_columns() {
+        let line = format!("{}{}", "é".repeat(40), format!("{:26} 125 1451", ""));
+        let (t, c) = read_text(&line, &default_read()).unwrap();
+        assert_eq!(t.text.chars().count(), 66);
+        assert!(t.text.starts_with(&"é".repeat(40)));
+        assert_eq!((c.mat, c.mf, c.mt), (125, 1, 451));
+    }
+
+    #[test]
+    fn read_text_non_ascii_overlong_line() {
+        // More than 66 characters of text: the excess is cut off and the
+        // control fields are still read from their columns.
+        let line = format!("{}{}", "ü".repeat(66), " 125 1451");
+        let (t, c) = read_text(&line, &default_read()).unwrap();
+        assert_eq!(t.text, "ü".repeat(66));
+        assert_eq!((c.mat, c.mf, c.mt), (125, 1, 451));
+    }
+
+    #[test]
+    fn write_text_non_ascii_roundtrip() {
+        let o = no_linenum();
+        let line = write_text(&TextRecord { text: "Müller, Ångström".into() }, &ctrl(125, 1, 451), &o);
+        assert_eq!(line.chars().count(), 75);
+        let (t, c) = read_text(&line, &default_read()).unwrap();
+        assert_eq!(t.text.trim_end(), "Müller, Ångström");
+        assert_eq!(c.mt, 451);
+        // Truncation never splits a character.
+        let line = write_text(&TextRecord { text: "€".repeat(70) }, &ctrl(1, 1, 451), &o);
+        assert!(line.starts_with(&"€".repeat(66)));
+    }
+
+    #[test]
+    fn non_ascii_in_numeric_field_is_error_not_panic() {
+        let line = format!("{:>11}{:55} 125 3  1", "1.0é+5", "");
+        assert!(read_cont(&line, &default_read()).is_err());
+        let line = format!("{:>11}{:55} 125 3  1", "ééééééééééé", "");
+        assert!(read_cont(&line, &default_read()).is_err());
+    }
+
+    // ----- negative and oversized counts -----
+
+    #[test]
+    fn read_count_rejects_negative() {
+        assert_eq!(read_count(0, "N1").unwrap(), 0);
+        assert_eq!(read_count(42, "N1").unwrap(), 42);
+        let err = read_count(-1, "N2").unwrap_err();
+        assert!(matches!(err, EndfError::NegativeCount { ref field, value: -1 } if field == "N2"));
+        assert_eq!(err.to_string(), "negative count in field 'N2': -1");
+    }
+
+    #[test]
     fn read_list_negative_count_is_error() {
         let l = format!("{:22}{:>11}{:>11}{:>11}{:>11} 125 6  2", "", 0, 0, -1, 0);
-        assert!(read_list(&[l.as_str()], 0, &default_read()).is_err());
+        let err = read_list(&[l.as_str()], 0, &default_read()).unwrap_err();
+        assert!(matches!(err, EndfError::NegativeCount { value: -1, .. }), "{:?}", err);
+    }
+
+    #[test]
+    fn read_tab1_and_tab2_negative_counts_are_errors() {
+        let r = default_read();
+        let nr_neg = format!("{:22}{:>11}{:>11}{:>11}{:>11} 125 3  1", "", 0, 0, -1, 2);
+        let np_neg = format!("{:22}{:>11}{:>11}{:>11}{:>11} 125 3  1", "", 0, 0, 1, -5);
+        assert!(matches!(read_tab1(&[nr_neg.as_str()], 0, &r), Err(EndfError::NegativeCount { .. })));
+        assert!(matches!(read_tab1(&[np_neg.as_str()], 0, &r), Err(EndfError::NegativeCount { .. })));
+        assert!(matches!(read_tab2(&[nr_neg.as_str()], 0, &r), Err(EndfError::NegativeCount { .. })));
+    }
+
+    #[test]
+    fn huge_count_fails_before_allocating() {
+        let l = format!("{:22}{:>11}{:>11}{:>11}{:>11} 125 6  2", "", 0, 0, 99_999_999_999i64, 0);
+        let err = read_list(&[l.as_str()], 0, &default_read()).unwrap_err();
+        assert!(matches!(err, EndfError::UnexpectedEndOfInput { .. }), "{:?}", err);
     }
 }

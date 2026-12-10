@@ -63,6 +63,10 @@ pub enum EndfError {
     NonIntegerField { field: String, value: f64 },
     #[error("float value {value} in integer field '{field}' (strict_datatypes mode)")]
     StrictFloatInIntField { field: String, value: f64 },
+    #[error("negative array index {index} cannot be stored in a list")]
+    NegativeIndex { index: i64 },
+    #[error("negative count in field '{field}': {value}")]
+    NegativeCount { field: String, value: i64 },
     #[error("file already exists: {path}")]
     FileExists { path: std::path::PathBuf },
     #[error("I/O error: {0}")]

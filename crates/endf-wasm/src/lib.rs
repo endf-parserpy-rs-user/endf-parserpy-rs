@@ -1,6 +1,6 @@
 use wasm_bindgen::prelude::*;
 
-use endf::parser::EndfParser;
+use endf::parser::{EndfParser, EndfParserBuilder};
 use endf::value::{EndfKey, EndfValue};
 
 /// Convert an EndfValue tree to a JsValue.
@@ -37,6 +37,9 @@ fn endf_value_to_js(val: &EndfValue) -> JsValue {
 #[wasm_bindgen]
 pub struct WasmEndfParser {
     inner: EndfParser,
+    /// The ENDF format (recipe flavour) chosen at construction; also used by
+    /// `write` when it builds a writer with custom formatting options.
+    endf_format: String,
     /// The most recently parsed tree, retained with original field strings
     /// (parsing always enables `preserve_value_strings`). Used on write to
     /// restore verbatim formatting for values the user did not change.
@@ -50,19 +53,12 @@ impl WasmEndfParser {
     /// Supported formats: "endf6", "endf6-ext", "jendl", "pendf", "errorr"
     #[wasm_bindgen(constructor)]
     pub fn new(endf_format: Option<String>) -> Result<WasmEndfParser, JsError> {
-        let fmt = endf_format.as_deref().unwrap_or("endf6");
-        let inner = EndfParser::builder()
-            .endf_format(fmt)
-            .ignore_number_mismatch(true)
-            .ignore_zero_mismatch(true)
-            .ignore_varspec_mismatch(true)
-            .ignore_send_records(true)
-            .ignore_missing_tpid(true)
-            .ignore_blank_lines(true)
+        let fmt = endf_format.unwrap_or_else(|| "endf6".to_string());
+        let inner = tolerant_builder(&fmt)
             .preserve_value_strings(true)
             .build()
             .map_err(|e| JsError::new(&e.to_string()))?;
-        Ok(WasmEndfParser { inner, preserved: None })
+        Ok(WasmEndfParser { inner, endf_format: fmt, preserved: None })
     }
 
     /// Parse ENDF text and return a JavaScript object.
@@ -106,30 +102,17 @@ impl WasmEndfParser {
         }
 
         if has_opts {
-            let mut builder = EndfParser::builder();
-            // Copy parse/read settings from self
-            builder = builder.endf_format("endf6")
-                .ignore_number_mismatch(true)
-                .ignore_zero_mismatch(true)
-                .ignore_varspec_mismatch(true)
-                .ignore_send_records(true)
-                .ignore_missing_tpid(true)
-                .ignore_blank_lines(true);
-
-            if let Some(v) = js_sys::Reflect::get(&opts, &"keep_E".into()).ok().and_then(|v| v.as_bool()) {
-                builder = builder.keep_e(v);
-            }
-            if let Some(v) = js_sys::Reflect::get(&opts, &"abuse_signpos".into()).ok().and_then(|v| v.as_bool()) {
-                builder = builder.abuse_signpos(v);
-            }
-            if let Some(v) = js_sys::Reflect::get(&opts, &"skip_intzero".into()).ok().and_then(|v| v.as_bool()) {
-                builder = builder.skip_intzero(v);
-            }
-            if let Some(v) = js_sys::Reflect::get(&opts, &"prefer_noexp".into()).ok().and_then(|v| v.as_bool()) {
-                builder = builder.prefer_noexp(v);
-            }
-
-            let writer = builder.build().map_err(|e| JsError::new(&e.to_string()))?;
+            let flag = |name: &str| {
+                js_sys::Reflect::get(&opts, &name.into()).ok().and_then(|v| v.as_bool())
+            };
+            let flags = WriteFlags {
+                keep_e: flag("keep_E"),
+                abuse_signpos: flag("abuse_signpos"),
+                skip_intzero: flag("skip_intzero"),
+                prefer_noexp: flag("prefer_noexp"),
+            };
+            let writer = build_writer(&self.endf_format, &flags)
+                .map_err(|e| JsError::new(&e.to_string()))?;
             writer.write(&endf_data).map_err(|e| JsError::new(&e.to_string()))
         } else {
             self.inner.write(&endf_data).map_err(|e| JsError::new(&e.to_string()))
@@ -146,6 +129,47 @@ impl WasmEndfParser {
         arr.push(&JsValue::from_str("errorr"));
         arr.into()
     }
+}
+
+/// Parser settings shared by parsing and writing: the given recipe flavour,
+/// tolerant of the deviations commonly found in real files.
+fn tolerant_builder(endf_format: &str) -> EndfParserBuilder {
+    EndfParser::builder()
+        .endf_format(endf_format)
+        .ignore_number_mismatch(true)
+        .ignore_zero_mismatch(true)
+        .ignore_varspec_mismatch(true)
+        .ignore_send_records(true)
+        .ignore_missing_tpid(true)
+        .ignore_blank_lines(true)
+}
+
+/// Number-formatting flags from the `opts` object passed to `write`.
+/// `None` keeps the library default.
+#[derive(Default)]
+struct WriteFlags {
+    keep_e: Option<bool>,
+    abuse_signpos: Option<bool>,
+    skip_intzero: Option<bool>,
+    prefer_noexp: Option<bool>,
+}
+
+/// Build a writer for `endf_format` with the given formatting flags.
+fn build_writer(endf_format: &str, flags: &WriteFlags) -> endf::error::EndfResult<EndfParser> {
+    let mut builder = tolerant_builder(endf_format);
+    if let Some(v) = flags.keep_e {
+        builder = builder.keep_e(v);
+    }
+    if let Some(v) = flags.abuse_signpos {
+        builder = builder.abuse_signpos(v);
+    }
+    if let Some(v) = flags.skip_intzero {
+        builder = builder.skip_intzero(v);
+    }
+    if let Some(v) = flags.prefer_noexp {
+        builder = builder.prefer_noexp(v);
+    }
+    builder.build()
 }
 
 /// Convert a JsValue back to an EndfValue (for write support).
@@ -256,6 +280,46 @@ mod tests {
 
     fn pf(v: f64, s: &str) -> EndfValue {
         EndfValue::PreservedFloat(v, s.to_string())
+    }
+
+    #[test]
+    fn build_writer_uses_requested_format() {
+        let default = WriteFlags::default();
+        // pendf has an MF2/MT152 recipe that endf6 lacks.
+        assert!(build_writer("pendf", &default).unwrap().catalogue().get(2, 152).is_some());
+        assert!(build_writer("endf6", &default).unwrap().catalogue().get(2, 152).is_none());
+        for fmt in ["endf6", "endf6-ext", "jendl", "pendf", "errorr"] {
+            assert!(build_writer(fmt, &default).is_ok(), "{}", fmt);
+        }
+        assert!(build_writer("bogus", &default).is_err());
+    }
+
+    #[test]
+    fn build_writer_applies_flags() {
+        let mut data = EndfValue::new_dict();
+        data.set_path("0/0/TPID", EndfValue::Str("T".into()));
+        for (k, v) in [("MAT", 2631), ("MF", 3), ("MT", 1), ("LR", 0)] {
+            data.set_path(&format!("3/1/{}", k), EndfValue::Int(v));
+        }
+        for (k, v) in [("ZA", 26056.0), ("AWR", 55.454), ("QM", 0.0), ("QI", 0.0)] {
+            data.set_path(&format!("3/1/{}", k), EndfValue::Float(v));
+        }
+        let ints = |v: i64| EndfValue::List(vec![Some(EndfValue::Int(v))]);
+        data.set_path("3/1/xstable/NBT", ints(2));
+        data.set_path("3/1/xstable/INT", ints(2));
+        data.set_path("3/1/xstable/E", EndfValue::List(vec![Some(EndfValue::Float(1e-5)), Some(EndfValue::Float(2e7))]));
+        data.set_path("3/1/xstable/xs", EndfValue::List(vec![Some(EndfValue::Float(1.0)), Some(EndfValue::Float(2.0))]));
+
+        let plain = build_writer("endf6", &WriteFlags::default()).unwrap().write(&data).unwrap();
+        let keep_e = build_writer("endf6", &WriteFlags { keep_e: Some(true), ..Default::default() })
+            .unwrap().write(&data).unwrap();
+        assert!(!plain.contains('E'));
+        assert!(keep_e.contains("E+4"), "{}", keep_e);
+        // Same data either way.
+        let p = build_writer("endf6", &WriteFlags::default()).unwrap();
+        let a = p.parse(&plain).unwrap();
+        let b = p.parse(&keep_e).unwrap();
+        assert_eq!(a.get_path("3/1/AWR").unwrap().as_float(), b.get_path("3/1/AWR").unwrap().as_float());
     }
 
     #[test]

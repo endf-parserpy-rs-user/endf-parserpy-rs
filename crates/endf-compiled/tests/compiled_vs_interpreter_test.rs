@@ -259,12 +259,9 @@ fn compiled_matches_interpreter_list_mode_loops_and_tab1() {
     check_equivalent(&text, &ReadOpts::default(), &po, &p);
 }
 
-/// In `ArrayType::List` mode the compiled parser returns lists for indexed
-/// variables filled by LIST records (e.g. `C` in MF1/MT452, `ZAI` in
-/// MF7/MT451), but the interpreter returns dicts for them. Loop-filled
-/// arrays such as `MTx` are lists in both.
+/// Includes indexed variables filled by LIST records (`C` in MF1/MT452,
+/// `ZAI` in MF7/MT451), which must be lists in both backends.
 #[test]
-#[ignore = "known discrepancy: interpreter keeps LIST-record arrays as Dict in List mode"]
 fn compiled_matches_interpreter_list_mode() {
     let p = EndfParser::builder().array_type(ArrayType::List).build().unwrap();
     let po = ParseOpts { array_type: ArrayType::List, ..ParseOpts::default() };
@@ -329,10 +326,9 @@ fn compiled_write_reproduces_input_lines() {
 fn compiled_write_matches_interpreter_write() {
     let p = EndfParser::builder().include_linenum(false).build().unwrap();
     let text = full_tape();
-    let mut data = p.parse(&text).unwrap();
-    // Work around a known writer bug (see parser.rs tests): `write` takes the
-    // SEND/FEND MAT from the TPID's tape number when it is nonzero.
-    data.set_path("0/0/MAT", EndfValue::Int(0));
+    // The synthetic TPID carries tape number 1, which must not leak into
+    // the SEND/FEND records.
+    let data = p.parse(&text).unwrap();
     let interp_text = p.write(&data).unwrap();
     let interp_secs = sections_of(&interp_text);
     for (mf, mts) in &interp_secs {
@@ -397,6 +393,25 @@ fn compiled_zero_mismatch_respects_option() {
 }
 
 #[test]
+fn compiled_non_ascii_text_fields() {
+    let mut lines = mf1_mt451();
+    lines[4] = text(1, 451, &format!("{:<11}{:<11}{:<10} {:<33}", " 26-Fe- 56", "MÜNCHEN", "EVAL-DEC26", "Å. Ångström"));
+    let v = endf_compiled::parse_section(1, 451, &lines, &ReadOpts::default(), &ParseOpts::default()).unwrap();
+    assert_eq!(v.get("ALAB").unwrap().as_str().unwrap().trim_end(), "MÜNCHEN");
+    assert_eq!(v.get("AUTH").unwrap().as_str().unwrap().trim_end(), "Å. Ångström");
+    let written = endf_compiled::write_section(1, 451, &v, &wo()).unwrap();
+    assert_eq!(written, lines);
+}
+
+#[test]
+fn compiled_negative_count_is_error() {
+    let mut lines = mf3(1, &[(1.0, 1.0), (2.0, 2.0)]);
+    lines[1] = cont(3, 1, 0.0, 0.0, 0, 0, -1, 2);
+    let err = endf_compiled::parse_section(3, 1, &lines, &ReadOpts::default(), &ParseOpts::default()).unwrap_err();
+    assert!(matches!(err, endf::error::EndfError::NegativeCount { .. }), "{:?}", err);
+}
+
+#[test]
 fn compiled_wildcard_mt_dispatch() {
     // MF3 uses a wildcard recipe, so any MT routes to the same parser.
     let lines = mf3(51, &[(1.0, 1.0), (2.0, 2.0)]);
@@ -405,3 +420,17 @@ fn compiled_wildcard_mt_dispatch() {
     assert!(v.get(EndfKey::from("xstable")).is_some());
 }
 
+
+#[test]
+fn interpreter_list_mode_write_roundtrip() {
+    // List-mode data (including arrays from LIST records) must write back
+    // to the same text as Dict-mode data.
+    let text = full_tape();
+    let list = EndfParser::builder().array_type(ArrayType::List).include_linenum(false).build().unwrap();
+    let dict = EndfParser::builder().include_linenum(false).build().unwrap();
+    let list_data = list.parse(&text).unwrap();
+    assert!(list_data.get_path("1/452/C").unwrap().is_list());
+    let zai2 = endf::endf_path::EndfPath::parse("7/451/ZAI/2").unwrap();
+    assert!(zai2.get(&list_data).unwrap().is_list());
+    assert_eq!(list.write(&list_data).unwrap(), dict.write(&dict.parse(&text).unwrap()).unwrap());
+}

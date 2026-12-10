@@ -18,12 +18,9 @@ fn validate_send_record(line: &str, ofs: usize, opts: &ReadOpts) -> EndfResult<(
     // Here we only need the control fields (MT check) plus a coarse check
     // that the first 6*width characters are blank or zero.
     let width = opts.width;
-    let data_end = width * 6;
-    let padded = format!("{:<80}", line);
-    let data_part = &padded[..data_end];
     // Each of the six fields must parse as zero (or be blank).
     for i in 0..6 {
-        let field = data_part[i * width..(i + 1) * width].trim();
+        let field = crate::records::columns(line, i * width, (i + 1) * width).trim();
         if field.is_empty() {
             continue; // blank ⇒ zero
         }
@@ -298,13 +295,8 @@ pub fn add_linenumbers(lines: &mut Vec<String>, mf: i32, opts: &WriteOpts) {
     let start_ofs: usize = if mf != 0 { 1 } else { 0 };
 
     for (i, line) in lines.iter_mut().enumerate() {
-        // Truncate to the control-field boundary.
-        let trunc_end = linenum_field_start.min(line.len());
-        let mut new_line = line[..trunc_end].to_string();
-        // Pad if shorter than expected.
-        while new_line.len() < linenum_field_start {
-            new_line.push(' ');
-        }
+        // Truncate or pad to the control-field boundary.
+        let mut new_line = crate::records::fit_width(line, linenum_field_start);
         if opts.include_linenum {
             let num = (i % linenum_max) + start_ofs;
             new_line.push_str(&format!("{:>width$}", num, width = linenum_width));

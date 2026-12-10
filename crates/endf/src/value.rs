@@ -4,6 +4,8 @@ use serde::{Serialize, Deserialize, Serializer, Deserializer, de};
 use std::fmt;
 use std::hash::BuildHasherDefault;
 
+use crate::error::{EndfError, EndfResult};
+
 /// Fast IndexMap using FxHash instead of SipHash.
 /// Safe for trusted data (ENDF keys are not adversarial).
 pub type FxBuildHasher = BuildHasherDefault<FxHasher>;
@@ -65,6 +67,24 @@ impl fmt::Display for EndfKey {
             EndfKey::Int(v) => write!(f, "{}", v),
             EndfKey::Str(v) => write!(f, "{}", v),
         }
+    }
+}
+
+/// Convert an array index to a position in an `EndfValue::List`.
+///
+/// In `ArrayType::List` mode an index is used directly as the list position,
+/// so a negative index (possible only with corrupted input) is rejected
+/// instead of wrapping around to an enormous position.
+#[inline]
+pub fn list_position(idx: i64) -> EndfResult<usize> {
+    usize::try_from(idx).map_err(|_| EndfError::NegativeIndex { index: idx })
+}
+
+/// Parse one `/`-separated path segment: integers become `Int` keys.
+fn path_key(segment: &str) -> EndfKey {
+    match segment.parse::<i64>() {
+        Ok(i) => EndfKey::Int(i),
+        Err(_) => EndfKey::Str(segment.to_string()),
     }
 }
 
@@ -215,35 +235,32 @@ impl EndfValue {
     pub fn get_path(&self, path: &str) -> Option<&EndfValue> {
         let mut current = self;
         for segment in path.split('/') {
-            let key = if let Ok(i) = segment.parse::<i64>() {
-                EndfKey::Int(i)
-            } else {
-                EndfKey::Str(segment.to_string())
-            };
-            current = current.get(key)?;
+            current = current.get(path_key(segment))?;
         }
         Some(current)
     }
 
     /// Set a value by path, creating intermediate dictionaries as needed.
-    pub fn set_path(&mut self, path: &str, value: EndfValue) {
-        let segments: Vec<&str> = path.split('/').collect();
+    ///
+    /// Returns `true` if the value was stored. Returns `false`, leaving
+    /// `self` unchanged, if `self` or an existing value along the path is
+    /// not a dictionary.
+    pub fn set_path(&mut self, path: &str, value: EndfValue) -> bool {
+        let mut segments = path.split('/');
+        let last = segments.next_back().unwrap_or("");
         let mut current = self;
-        for (i, segment) in segments.iter().enumerate() {
-            let key: EndfKey = if let Ok(n) = segment.parse::<i64>() {
-                EndfKey::Int(n)
-            } else {
-                EndfKey::Str(segment.to_string())
-            };
-            if i == segments.len() - 1 {
-                current.insert(key, value);
-                return;
+        // Intermediates are only created below dicts, so failing on an
+        // existing non-dict happens before anything has been modified.
+        for segment in segments {
+            let EndfValue::Dict(d) = current else { return false };
+            current = d.entry(path_key(segment)).or_insert_with(EndfValue::new_dict);
+        }
+        match current {
+            EndfValue::Dict(d) => {
+                d.insert(path_key(last), value);
+                true
             }
-            // Ensure intermediate dict exists
-            if !current.contains_key(key.clone()) {
-                current.insert(key.clone(), EndfValue::new_dict());
-            }
-            current = current.get_mut(key).unwrap();
+            _ => false,
         }
     }
 }
@@ -563,13 +580,40 @@ mod tests {
         assert!(back.get("inner").unwrap().get(1i64).is_some());
     }
 
-    /// `set_path` unwraps after failing to create an intermediate dict when
-    /// an existing intermediate is a scalar, so it panics.
     #[test]
-    #[ignore = "known bug: set_path panics when an intermediate is not a dict"]
-    fn set_path_through_scalar_does_not_panic() {
+    fn set_path_through_scalar_returns_false_and_changes_nothing() {
         let mut v = EndfValue::new_dict();
         v.insert("a", EndfValue::Int(1));
-        v.set_path("a/b/c", EndfValue::Int(2));
+        assert!(!v.set_path("a/b/c", EndfValue::Int(2)));
+        assert!(!v.set_path("a/b", EndfValue::Int(2)));
+        assert!(matches!(v.get("a"), Some(EndfValue::Int(1))));
+        assert_eq!(v.as_dict().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn set_path_on_non_dict_root_returns_false() {
+        let mut v = EndfValue::Int(1);
+        assert!(!v.set_path("a", EndfValue::Int(2)));
+        let mut l = EndfValue::new_list();
+        assert!(!l.set_path("0/a", EndfValue::Int(2)));
+        assert!(l.as_list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_path_reports_success() {
+        let mut v = EndfValue::new_dict();
+        assert!(v.set_path("3/1/QM", EndfValue::Int(1)));
+        assert!(v.set_path("3/1/QM", EndfValue::Int(2)), "overwrite succeeds");
+        assert!(v.set_path("", EndfValue::Int(3)), "empty path sets the \"\" key");
+        assert!(v.get("").is_some());
+    }
+
+    #[test]
+    fn list_position_rejects_negative() {
+        assert_eq!(list_position(0).unwrap(), 0);
+        assert_eq!(list_position(7).unwrap(), 7);
+        let err = list_position(-1).unwrap_err();
+        assert!(matches!(err, EndfError::NegativeIndex { index: -1 }));
+        assert_eq!(err.to_string(), "negative array index -1 cannot be stored in a list");
     }
 }

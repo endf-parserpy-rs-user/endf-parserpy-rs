@@ -418,8 +418,8 @@ implemented in Rust for performance. Key differences:
 | Language | Python (with optional C++ compiled parsers) | Rust (via PyO3) |
 | Recipe system | Lark grammar + Python interpreter | Pest grammar + Rust interpreter |
 | Data structure | Nested Python dicts | Nested Python dicts (identical) |
-| Parse speed | ~1x (Python) / ~50-100x (C++) | Comparable to C++ compiled parsers |
-| Write speed | ~1x (Python) / ~50-100x (C++) | Comparable to C++ compiled parsers |
+| Parse speed | 1x (Python) / ~90x (C++) | ~11x (interpreter) / ~21x (compiled); see the README's Performance section |
+| Write speed | not benchmarked | not benchmarked |
 | `EndfDict` / `EndfPath` | Yes | Not yet (use plain dict access) |
 | `EndfFloat` | Yes | Infrastructure in place, not yet exposed |
 | `explain()` | Yes | Not yet |

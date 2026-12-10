@@ -109,8 +109,9 @@ impl EndfPath {
     }
 
     /// Set the value at this path, creating intermediate Dict containers
-    /// as needed. Returns `Err` if an intermediate element exists but
-    /// isn't a container.
+    /// as needed. Returns `Err` if an element along the path exists but
+    /// isn't a container, if a list is addressed with a negative or string
+    /// key, or if the path is empty or contains a wildcard.
     pub fn set(&self, root: &mut EndfValue, value: EndfValue) -> Result<(), String> {
         if self.elements.is_empty() {
             return Err("cannot set at empty path".into());
@@ -120,7 +121,7 @@ impl EndfPath {
         for elem in &self.elements[..self.elements.len() - 1] {
             let key = elem_to_key(elem).ok_or_else(|| "cannot set through wildcard".to_string())?;
             if !contains_child(current, elem) {
-                insert_child(current, &key, EndfValue::new_dict());
+                insert_child(current, &key, EndfValue::new_dict())?;
             }
             current = get_child_mut(current, elem)
                 .ok_or_else(|| format!("cannot navigate through {:?}", elem))?;
@@ -128,8 +129,7 @@ impl EndfPath {
         // Set the leaf.
         let last = self.elements.last().unwrap();
         let key = elem_to_key(last).ok_or_else(|| "cannot set at wildcard".to_string())?;
-        insert_child(current, &key, value);
-        Ok(())
+        insert_child(current, &key, value)
     }
 
     /// Check whether the path exists in `root`.
@@ -289,22 +289,24 @@ fn contains_child(parent: &EndfValue, elem: &EndfPathElement) -> bool {
     get_child(parent, elem).is_some()
 }
 
-/// Insert a child into a container.
-fn insert_child(parent: &mut EndfValue, key: &EndfKey, value: EndfValue) {
-    match parent {
-        EndfValue::Dict(d) => {
+/// Insert a child into a container. Lists accept non-negative integer keys
+/// and are padded with `None` up to the index.
+fn insert_child(parent: &mut EndfValue, key: &EndfKey, value: EndfValue) -> Result<(), String> {
+    match (parent, key) {
+        (EndfValue::Dict(d), _) => {
             d.insert(key.clone(), value);
+            Ok(())
         }
-        EndfValue::List(l) => {
-            if let EndfKey::Int(idx) = key {
-                let uidx = *idx as usize;
-                while l.len() <= uidx {
-                    l.push(None);
-                }
-                l[uidx] = Some(value);
+        (EndfValue::List(l), EndfKey::Int(idx)) => {
+            let uidx = crate::value::list_position(*idx).map_err(|e| e.to_string())?;
+            while l.len() <= uidx {
+                l.push(None);
             }
+            l[uidx] = Some(value);
+            Ok(())
         }
-        _ => {}
+        (EndfValue::List(_), EndfKey::Str(s)) => Err(format!("cannot use key '{}' on a list", s)),
+        (other, _) => Err(format!("cannot set '{}' inside a non-container value {}", key, other)),
     }
 }
 
@@ -615,11 +617,7 @@ mod tests {
         assert_eq!(root.get_path("3/1/ZA").unwrap().as_float(), Some(26056.0));
     }
 
-    /// The doc comment on `set` promises `Err` when an intermediate element
-    /// exists but isn't a container. When the scalar is the direct parent of
-    /// the leaf, `set` currently returns `Ok(())` and silently drops the value.
     #[test]
-    #[ignore = "known bug: set() returns Ok when the leaf's parent is a scalar"]
     fn set_with_scalar_parent_is_error() {
         let mut root = sample();
         assert!(EndfPath::parse("3/1/ZA/sub").unwrap().set(&mut root, EndfValue::Int(1)).is_err());
@@ -639,6 +637,24 @@ mod tests {
         assert!(matches!(e[1], Some(EndfValue::Float(v)) if v == 2.0));
         assert!(e[3].is_none() && e[4].is_none());
         assert!(matches!(e[5], Some(EndfValue::Float(v)) if v == 6.0));
+    }
+
+    #[test]
+    fn set_negative_list_index_is_error() {
+        let mut root = sample();
+        let err = EndfPath::parse("3/1/xstable/E/-1").unwrap().set(&mut root, EndfValue::Int(1));
+        assert!(err.is_err());
+        // Also as an intermediate element.
+        let err = EndfPath::parse("3/1/xstable/E/-2/x").unwrap().set(&mut root, EndfValue::Int(1));
+        assert!(err.is_err());
+        assert_eq!(root.get_path("3/1/xstable/E").unwrap().as_list().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn set_string_key_on_list_is_error() {
+        let mut root = sample();
+        let err = EndfPath::parse("3/1/xstable/E/name").unwrap().set(&mut root, EndfValue::Int(1));
+        assert!(err.unwrap_err().contains("name"));
     }
 
     #[test]

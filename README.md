@@ -34,7 +34,7 @@ in Rust for speed and safety.
 
 ### Python (via maturin)
 
-Requires Rust >= 1.83 and [maturin](https://www.maturin.rs/).
+Requires Rust >= 1.85 and [maturin](https://www.maturin.rs/).
 
 ```bash
 pip install maturin

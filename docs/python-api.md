@@ -5,7 +5,7 @@ reading, writing, and modification of ENDF-6 nuclear data files via PyO3.
 
 ## Installation
 
-Requires Rust >= 1.83 and [maturin](https://www.maturin.rs/).
+Requires Rust >= 1.85 and [maturin](https://www.maturin.rs/).
 If using `rustup` alongside a virtual environment, source the cargo
 environment after activating the venv so that the rustup toolchain
 takes precedence:

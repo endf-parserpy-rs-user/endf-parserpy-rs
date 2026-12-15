@@ -28,7 +28,7 @@ use super::state::InterpreterState;
 pub enum FieldMapping {
     /// Store field value into this scalar variable name.
     Variable(String),
-    /// Store field value into an indexed variable: name[indices].
+    /// Store field value into an indexed variable: `name[indices]`.
     IndexedVariable {
         name: String,
         indices: Vec<IndexSource>,
@@ -70,7 +70,7 @@ pub enum FastPattern {
 /// How a LIST body item maps to the data dictionary.
 #[derive(Clone, Debug)]
 pub enum ListBodyMapping {
-    /// A simple indexed variable: name[loop_var_expr]
+    /// A simple indexed variable: `name[loop_var_expr]`
     /// We store the variable name and the index expression.
     IndexedVar {
         name: String,

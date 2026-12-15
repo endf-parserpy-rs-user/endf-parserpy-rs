@@ -1,3 +1,5 @@
+//! Reading and writing of single ENDF records (TEXT, CONT, LIST, TAB1, ...).
+
 use crate::error::{EndfError, EndfResult};
 use crate::fortran::{f64_to_fortstr, fortstr_to_f64, read_fort_floats, read_fort_int};
 use crate::options::{ReadOpts, WriteOpts};

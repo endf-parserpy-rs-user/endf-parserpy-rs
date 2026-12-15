@@ -1,3 +1,5 @@
+//! The tree of parsed data: [`EndfValue`] and its dictionary key [`EndfKey`].
+
 use indexmap::IndexMap;
 use rustc_hash::FxHasher;
 use serde::{Serialize, Deserialize, Serializer, Deserializer, de};

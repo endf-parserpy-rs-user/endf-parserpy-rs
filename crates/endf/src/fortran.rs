@@ -1,3 +1,5 @@
+//! Conversion between numbers and Fortran-style ENDF number fields.
+
 use crate::endf_float::EndfFloat;
 use crate::error::{EndfError, EndfResult};
 use crate::options::{ReadOpts, WriteOpts};

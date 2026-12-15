@@ -1,3 +1,6 @@
+// The README is the front page on both crates.io and docs.rs.
+#![doc = include_str!("../README.md")]
+
 use wasm_bindgen::prelude::*;
 
 use endf::parser::{EndfParser, EndfParserBuilder};

@@ -1,3 +1,5 @@
+//! Splitting of ENDF files into MF/MT sections, and line numbering.
+
 use std::collections::BTreeMap;
 
 use crate::error::{EndfError, EndfResult};

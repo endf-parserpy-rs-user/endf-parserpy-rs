@@ -1,3 +1,5 @@
+//! The main entry point: [`EndfParser`], its builder, and section filters.
+
 use std::path::Path;
 
 use crate::error::{EndfError, EndfResult};

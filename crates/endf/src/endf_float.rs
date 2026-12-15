@@ -1,3 +1,5 @@
+//! Floating-point values that can keep their original ENDF field string.
+
 use std::fmt;
 
 /// A floating-point value that optionally preserves the original ENDF field string.

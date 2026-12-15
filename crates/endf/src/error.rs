@@ -1,3 +1,5 @@
+//! The error type [`EndfError`] and the [`EndfResult`] alias.
+
 use thiserror::Error;
 
 #[derive(Error, Debug)]

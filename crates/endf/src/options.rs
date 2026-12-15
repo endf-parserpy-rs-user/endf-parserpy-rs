@@ -1,3 +1,5 @@
+//! Options for reading, writing, and interpreting ENDF data.
+
 /// Options controlling how ENDF records are read from text.
 #[derive(Clone, Debug)]
 pub struct ReadOpts {

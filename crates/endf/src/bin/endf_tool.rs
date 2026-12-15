@@ -327,6 +327,20 @@ fn cmd_endf2json(input: &str, output: &str, pretty: bool, lossless: bool,
     eprintln!("Done.");
 }
 
+/// Read JSON in either format. Lossless JSON is recognized by its type tag: the
+/// top level is an object with the single key `"Dict"`, whereas the top-level
+/// keys of human-friendly JSON are MF numbers.
+fn data_from_json(json_str: &str) -> serde_json::Result<EndfValue> {
+    let value: serde_json::Value = serde_json::from_str(json_str)?;
+    let lossless = value.as_object().is_some_and(|o| o.len() == 1 && o.contains_key("Dict"));
+    if lossless {
+        // Parse the text again: `value` has lost the order of the keys.
+        serde_json::from_str(json_str)
+    } else {
+        Ok(json::json_to_endf(&value))
+    }
+}
+
 fn cmd_json2endf(input: &str, output: &str, _threads: usize, common: &CommonOpts) {
     let parser = build_parser(common);
 
@@ -336,9 +350,7 @@ fn cmd_json2endf(input: &str, output: &str, _threads: usize, common: &CommonOpts
         process::exit(1);
     });
 
-    let data: EndfValue = json::from_json_string(&json_str).or_else(|_| {
-        serde_json::from_str::<EndfValue>(&json_str)
-    }).unwrap_or_else(|e| {
+    let data = data_from_json(&json_str).unwrap_or_else(|e| {
         eprintln!("JSON parse error: {}", e);
         process::exit(1);
     });
@@ -1065,6 +1077,45 @@ mod tests {
         let mut d = Vec::new();
         compare_values(a, b, "", atol, rtol, &mut d);
         d
+    }
+
+    // ----- data_from_json -----
+
+    fn tape() -> EndfValue {
+        let mut root = EndfValue::new_dict();
+        root.set_path("0/0/TPID", EndfValue::Str("HEADER".into()));
+        for mf in [2i64, 3, 12] {
+            root.set_path(&format!("{mf}/2/ZA"), EndfValue::Float(26056.0));
+            root.set_path(&format!("{mf}/102/MAT"), EndfValue::Int(2631));
+        }
+        root.set_path("3/2/QM", EndfValue::PreservedFloat(1.5, "1.5+0".into()));
+        root
+    }
+
+    #[test]
+    fn lossless_json_is_restored_exactly() {
+        let root = tape();
+        for s in [serde_json::to_string(&root).unwrap(), serde_json::to_string_pretty(&root).unwrap()] {
+            let back = data_from_json(&s).unwrap();
+            // Debug output shows types, original strings and key order.
+            assert_eq!(format!("{:?}", back), format!("{:?}", root));
+        }
+    }
+
+    #[test]
+    fn human_friendly_json_is_accepted() {
+        let root = tape();
+        let back = data_from_json(&json::to_json_string(&root, true).unwrap()).unwrap();
+        assert!(diffs(&root, &back, 0.0, 0.0).is_empty());
+        let mfs: Vec<String> = back.as_dict().unwrap().keys().map(|k| k.to_string()).collect();
+        assert_eq!(mfs, ["0", "2", "3", "12"]);
+    }
+
+    #[test]
+    fn damaged_json_is_an_error() {
+        assert!(data_from_json("{not json").is_err());
+        // Lossless format with a key that lacks its type prefix
+        assert!(data_from_json(r#"{"Dict": {"3": {"Int": 1}}}"#).is_err());
     }
 
     // ----- floats_close -----

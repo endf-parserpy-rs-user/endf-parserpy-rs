@@ -7,7 +7,10 @@
 //!   - Dict → JSON object (integer keys become string keys)
 //!   - List → JSON array (None entries become null)
 //!
-//! For deserialization, integer-looking keys are restored as EndfKey::Int.
+//! For deserialization, integer-looking keys are restored as EndfKey::Int, in
+//! ascending order.
+
+use std::cmp::Ordering;
 
 use crate::value::{EndfKey, EndfValue, FxIndexMap};
 use serde_json::{Value as JsonValue, Map as JsonMap, Number as JsonNumber};
@@ -49,6 +52,7 @@ pub fn endf_to_json(val: &EndfValue) -> JsonValue {
 /// Convert a serde_json::Value back to EndfValue.
 ///
 /// Keys that parse as integers become EndfKey::Int, others become EndfKey::Str.
+/// Integer keys come first, in ascending order.
 /// JSON numbers that are exact integers become EndfValue::Int, others Float.
 pub fn json_to_endf(val: &JsonValue) -> EndfValue {
     match val {
@@ -80,6 +84,14 @@ pub fn json_to_endf(val: &JsonValue) -> EndfValue {
                 };
                 d.insert(key, json_to_endf(v));
             }
+            // JSON objects arrive with their keys sorted as text ("12" before
+            // "2"), but the writer emits sections in dictionary order.
+            d.sort_by(|a, _, b, _| match (a, b) {
+                (EndfKey::Int(x), EndfKey::Int(y)) => x.cmp(y),
+                (EndfKey::Int(_), EndfKey::Str(_)) => Ordering::Less,
+                (EndfKey::Str(_), EndfKey::Int(_)) => Ordering::Greater,
+                (EndfKey::Str(_), EndfKey::Str(_)) => Ordering::Equal,
+            });
             EndfValue::Dict(d)
         }
     }
@@ -151,6 +163,28 @@ mod tests {
         assert!(matches!(json_to_endf(&json!(false)), EndfValue::Int(0)));
         // A bare top-level null becomes Int(0)...
         assert!(matches!(json_to_endf(&JsonValue::Null), EndfValue::Int(0)));
+    }
+
+    #[test]
+    fn integer_keys_are_restored_in_numeric_order() {
+        // serde_json sorts keys as text ("12" < "2"); the writer relies on
+        // ascending MF/MT numbers.
+        let mut root = EndfValue::new_dict();
+        for mf in [0i64, 1, 2, 3, 12, 14, 32] {
+            root.set_path(&format!("{mf}/2"), EndfValue::Int(mf));
+            root.set_path(&format!("{mf}/102"), EndfValue::Int(mf));
+        }
+        let back = from_json_string(&to_json_string(&root, false).unwrap()).unwrap();
+        let keys = |v: &EndfValue| v.as_dict().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&back), keys(&root));
+        assert_eq!(keys(back.get(12).unwrap()), vec![EndfKey::Int(2), EndfKey::Int(102)]);
+    }
+
+    #[test]
+    fn mixed_keys_put_integers_first_and_keep_all_entries() {
+        let v = json_to_endf(&json!({"b": 1, "10": 2, "a": 3, "-1": 4, "9": 5}));
+        let keys: Vec<String> = v.as_dict().unwrap().keys().map(|k| k.to_string()).collect();
+        assert_eq!(keys, ["-1", "9", "10", "a", "b"]);
     }
 
     #[test]

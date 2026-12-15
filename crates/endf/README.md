@@ -99,7 +99,7 @@ use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let parser = EndfParser::builder()
-        .endf_format("endf6-ext")
+        .endf_format("jendl")
         .ignore_number_mismatch(true)
         .ignore_send_records(true)
         .ignore_missing_tpid(true)
@@ -113,8 +113,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 | Format | Description |
 |--------|-------------|
-| `endf6` | Standard ENDF-6 (default) |
-| `endf6-ext` | Extended ENDF-6 with obsolete LVT support |
+| `endf6` | Standard ENDF-6 |
+| `endf6-ext` | Default: ENDF-6 with obsolete LVT support and JENDL's MF8/MT457 |
 | `jendl` | JENDL-specific MF8/MT457 handling |
 | `pendf` | Pointwise ENDF (NJOY output) |
 | `errorr` | ERRORR covariance format (NJOY output) |

@@ -609,7 +609,7 @@ impl EndfParserBuilder {
 
     /// Select the ENDF format / recipe flavour.
     ///
-    /// Supported values: `"endf6"` (default), `"endf6-ext"`, `"jendl"`,
+    /// Supported values: `"endf6"`, `"endf6-ext"` (default), `"jendl"`,
     /// `"pendf"`, `"errorr"`.
     ///
     /// This setting is ignored when `recipes_dir` is also set (runtime

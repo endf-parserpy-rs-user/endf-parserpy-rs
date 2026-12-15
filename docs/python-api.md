@@ -91,9 +91,9 @@ defaults match the Python `endf-parserpy` package conventions.
 
 | Keyword | Type | Default | Description |
 |---------|------|---------|-------------|
-| `abuse_signpos` | `bool` | `True` | Use sign position for extra precision on positive numbers. |
-| `skip_intzero` | `bool` | `True` | Omit leading zero: `0.12` → `.12`. |
-| `prefer_noexp` | `bool` | `True` | Prefer fixed-point when equally precise. |
+| `abuse_signpos` | `bool` | `False` | Use sign position for extra precision on positive numbers. |
+| `skip_intzero` | `bool` | `False` | Omit leading zero: `0.12` → `.12`. Only has an effect together with `prefer_noexp`. |
+| `prefer_noexp` | `bool` | `False` | Prefer fixed-point when equally precise. |
 | `keep_E` | `bool` | `False` | Keep `E` in scientific notation (`1.23E+7` vs `1.23+7`). |
 | `include_linenum` | `bool` | `True` | Add 5-digit line numbers to output. |
 | `strict_datatypes` | `bool` | `False` | Error on float-to-int conversion loss. |
@@ -103,7 +103,7 @@ defaults match the Python `endf-parserpy` package conventions.
 
 | Keyword | Type | Default | Description |
 |---------|------|---------|-------------|
-| `endf_format` | `str` | `"endf6"` | Recipe flavour: `"endf6"`, `"endf6-ext"`, `"jendl"`, `"pendf"`, `"errorr"`. |
+| `endf_format` | `str` | `"endf6-ext"` | Recipe flavour: `"endf6"`, `"endf6-ext"`, `"jendl"`, `"pendf"`, `"errorr"`. |
 | `recipes_dir` | `str` | *none* | Path to a directory of `.recipe` files (overrides `endf_format`). |
 
 #### Examples
